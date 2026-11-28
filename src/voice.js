@@ -40,16 +40,15 @@ function microphoneError(error) {
 }
 
 export async function startVoice({
-  instructions, tools = [], greeting, onState, onCaption, onEvent, onError, signal,
+  greeting, onState, onCaption, onReadbackComplete, onError, signal,
 }) {
   if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
     throw new Error('This browser cannot start a voice conversation. Try a browser with microphone access.');
   }
 
   const lifetime = new AbortController();
-  const calls = new Map();
-  const toolResponses = new Map();
   const captions = new Map();
+  const finalizedUserItems = new Set();
   let peer;
   let channel;
   let microphone;
@@ -61,7 +60,6 @@ export async function startVoice({
   let speakingTimer;
   let speakingResponse;
   let speakingSince;
-  let baseInstructions = instructions;
 
   function setState(next) {
     if (next === state) return;
@@ -105,57 +103,8 @@ export async function startVoice({
   }
 
   function say(text, metadata) {
-    if (typeof text === 'string' && text.trim()) {
-      send({ type: 'response.speak', text, ...(metadata ? { metadata } : {}) });
-    }
-  }
-
-  function requestResponse(actionInstructions) {
-    send({
-      type: 'response.create',
-      response: { instructions: `${baseInstructions}\n\nFor this response: ${actionInstructions}` },
-    });
-  }
-
-  function sendText(text) {
-    if (typeof text !== 'string' || !text.trim()) return;
-    if (send({
-      type: 'conversation.item.create',
-      item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: text.trim() }] },
-    })) {
-      onCaption?.({ role: 'user', text: text.trim(), final: true });
-      send({ type: 'response.create' });
-    }
-  }
-
-  function continueAfterTools(group) {
-    if (!group.done || group.pending.size) return;
-    toolResponses.delete(group.id);
-    if (group.done !== 'completed') return;
-    const results = [...group.results.values()];
-    const readback = results.findLast(result => result.readbackId && result.say);
-    const exact = results.map(result => result.say).filter(Boolean).join(' ');
-    if (readback) say(readback.say, { purpose: 'grocery_readback', readbackId: readback.readbackId });
-    else if (exact) say(exact);
-    else send({ type: 'response.create' });
-  }
-
-  function sendToolResult(callId, result, options = {}) {
-    const group = calls.get(callId);
-    if (!group || !send({
-      type: 'conversation.item.create',
-      item: { type: 'function_call_output', call_id: callId, output: JSON.stringify(result ?? null) },
-    })) return;
-    calls.delete(callId);
-    group.pending.delete(callId);
-    group.results.set(callId, options);
-    continueAfterTools(group);
-  }
-
-  function updateContext(nextInstructions) {
-    if (send({ type: 'session.update', session: { type: 'realtime', instructions: nextInstructions } })) {
-      baseInstructions = nextInstructions;
-    }
+    if (typeof text !== 'string' || !text.trim()) return false;
+    return send({ type: 'response.speak', text, ...(metadata ? { metadata } : {}) });
   }
 
   function caption(event, role, final) {
@@ -211,11 +160,15 @@ export async function startVoice({
         if (!ready) resolveReady();
         break;
       case 'conversation.item.input_audio_transcription.delta':
-        caption(event, 'user', false);
+        if (!finalizedUserItems.has(event.item_id)) caption(event, 'user', false);
         break;
-      case 'conversation.item.input_audio_transcription.completed':
+      case 'conversation.item.input_audio_transcription.completed': {
+        const item = event.item_id ?? event.event_id;
+        if (item && finalizedUserItems.has(item)) break;
+        if (item) finalizedUserItems.add(item);
         caption(event, 'user', true);
         break;
+      }
       case 'response.content_part.added':
         if (['audio', 'output_audio'].includes(event.part?.type)) startSpeaking(event.response_id);
         break;
@@ -226,23 +179,13 @@ export async function startVoice({
       case 'response.output_audio_transcript.done':
         caption(event, 'assistant', true);
         break;
-      case 'response.function_call_arguments.done': {
-        if (calls.has(event.call_id)) return;
-        const id = event.response_id;
-        const group = toolResponses.get(id) ?? { id, pending: new Set(), results: new Map() };
-        if (group.results.has(event.call_id)) return;
-        group.pending.add(event.call_id);
-        toolResponses.set(id, group);
-        calls.set(event.call_id, group);
-        break;
-      }
       case 'response.done': {
         const { response } = event;
+        if (!response) break;
         finishSpeaking(response);
-        const group = toolResponses.get(response.id);
-        if (group) {
-          group.done = response.status;
-          continueAfterTools(group);
+        const { metadata } = response;
+        if (response.status === 'completed' && metadata?.purpose === 'grocery_readback' && typeof metadata.readbackId === 'string') {
+          onReadbackComplete?.(metadata.readbackId);
         }
         break;
       }
@@ -255,7 +198,6 @@ export async function startVoice({
         }
         break;
     }
-    onEvent?.(event);
   }
 
   signal?.addEventListener('abort', stop, { once: true });
@@ -322,16 +264,14 @@ export async function startVoice({
       session: {
         type: 'realtime',
         model: 'openai/gpt-4o-mini',
-        instructions,
         output_modalities: ['audio'],
-        tools,
-        tool_choice: 'auto',
-        providerData: { auto_tool_response: false },
+        tools: [],
+        tool_choice: 'none',
         audio: {
           input: {
             transcription: { model: 'inworld/inworld-stt-1', prompts: ['Auntie Mei', 'Daylight'] },
             turn_detection: {
-              type: 'semantic_vad', eagerness: 'medium', create_response: true, interrupt_response: true,
+              type: 'semantic_vad', eagerness: 'medium', create_response: false, interrupt_response: true,
             },
           },
           output: { model: 'inworld-tts-2', voice: 'Clive', speed: 0.9 },
@@ -358,7 +298,7 @@ export async function startVoice({
     setState('listening');
     if (greeting) say(greeting);
     for (const track of microphone.getAudioTracks()) track.enabled = true;
-    return { stop, sendText, sendToolResult, updateContext, say, requestResponse };
+    return { stop, say };
   } catch (error) {
     stop();
     if (error.name === 'AbortError' || !(error instanceof TypeError)) throw error;

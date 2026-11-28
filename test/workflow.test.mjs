@@ -121,11 +121,12 @@ test('spoken confirmation follows completion of the matching readback and uses a
   workflow.observeUserUtterance('Yes please.');
   const interrupted = await workflow.handleTool('confirm_grocery_list');
   assert.equal(interrupted.ok, false);
-  assert.equal(interrupted.readbackId, current.readbackId);
+  assert.notEqual(interrupted.readbackId, current.readbackId);
   assert.equal(interrupted.say, current.say);
   assert.equal((await caregiver()).groceries.length, 0);
 
-  assert.equal(workflow.markGroceryReadbackComplete(current.readbackId), true);
+  assert.equal(workflow.markGroceryReadbackComplete(current.readbackId), false);
+  assert.equal(workflow.markGroceryReadbackComplete(interrupted.readbackId), true);
   assert.equal((await workflow.handleTool('confirm_grocery_list')).ok, false);
   workflow.observeUserUtterance('Please send the list.');
   assert.equal((await workflow.handleTool('confirm_grocery_list')).ok, true);
