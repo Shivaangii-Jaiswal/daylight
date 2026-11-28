@@ -268,3 +268,24 @@ for (const useModel of [false, true]) {
     assert.deepEqual(writes, []);
   });
 }
+
+test('an unresolved grocery pronoun preserves the draft until a concrete name is supplied', async context => {
+  const { conversation, workflow, spoken, writes } = setup(context, input => {
+    const latest = input.turns.at(-1).text;
+    const placeholder = latest === 'I want to add that.' ? 'that' : null;
+    return Response.json({ action: placeholder ? { name: 'stage_grocery_list', arguments: { items: ['eggs', placeholder] } } : null });
+  });
+
+  await conversation.acceptTurn('Could you get eggs?');
+  await conversation.completeReadback(spoken.at(-1).metadata.readbackId);
+  for (const phrase of ['I want to add that.', 'That one.', 'Some of those.', 'Them.', 'One.']) {
+    await conversation.acceptTurn(phrase);
+    assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs']);
+    assert.match(spoken.at(-1).text, /which groceries/i);
+    assert.equal(spoken.at(-1).metadata, undefined);
+  }
+  await conversation.acceptTurn('One apple.');
+  assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'One apple']);
+  assert.equal(spoken.at(-1).metadata.purpose, 'grocery_readback');
+  assert.deepEqual(writes, []);
+});
