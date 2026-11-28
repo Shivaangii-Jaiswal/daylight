@@ -180,3 +180,71 @@ test('a grocery prompt ignores a passing remark and a removed item requires new 
   await conversation.acceptTurn('Add pears.');
   assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'pears']);
 });
+
+test('vague fallback grocery requests prompt for names and accept unfamiliar named groceries with quantities', async context => {
+  const { conversation, workflow, spoken, writes } = setup(context);
+
+  await conversation.acceptTurn('Could you help with groceries?');
+  await conversation.acceptTurn('Food.');
+  await conversation.acceptTurn('I want to add more stuff.');
+  assert.equal(workflow.snapshot().groceryDraft, null);
+  assert.equal(spoken.filter(item => item.metadata).length, 0);
+  assert.match(spoken.at(-1).text, /which groceries/i);
+
+  await conversation.acceptTurn('Two packets of mee hoon, one bunch of bok choy, and rice.');
+  assert.deepEqual(workflow.snapshot().groceryDraft.items, ['Two packets of mee hoon', 'one bunch of bok choy', 'rice']);
+  assert.deepEqual(writes, []);
+  assert.match(spoken.at(-1).text, /Two packets of mee hoon, one bunch of bok choy and rice/);
+  assert.equal(spoken.at(-1).metadata.purpose, 'grocery_readback');
+});
+
+test('verbatim model output cannot turn a grocery category and an action phrase into items', async context => {
+  let nominatedPlaceholders = false;
+  const { conversation, workflow, spoken, writes } = setup(context, input => {
+    const latest = input.turns.at(-1).text;
+    if (latest.startsWith('Food')) {
+      nominatedPlaceholders = true;
+      return Response.json({ action: { name: 'stage_grocery_list', arguments: { items: ['Food', 'to add more stuff'] } } });
+    }
+    return Response.json({ action: null });
+  });
+
+  await conversation.acceptTurn('Could you help with groceries?');
+  await conversation.acceptTurn('Food, and then I want to add more stuff.');
+  assert.equal(nominatedPlaceholders, true);
+  assert.equal(workflow.snapshot().groceryDraft, null);
+  assert.match(spoken.at(-1).text, /which groceries/i);
+  assert.equal(spoken.at(-1).metadata, undefined);
+  assert.deepEqual(writes, []);
+});
+
+test('vague additions preserve a reviewed draft and mixed requests wait for the missing names', async context => {
+  const { conversation, workflow, spoken, writes } = setup(context);
+
+  await conversation.acceptTurn('Could you get eggs and milk?');
+  const original = spoken.at(-1).metadata.readbackId;
+  await conversation.completeReadback(original);
+  await conversation.acceptTurn('I want to add more stuff.');
+  await conversation.acceptTurn('Yes please.');
+  assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'milk']);
+  assert.equal(spoken.filter(item => item.metadata).length, 1);
+  assert.deepEqual(writes, []);
+
+  await conversation.acceptTurn('Rice and something else.');
+  assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'milk']);
+  assert.equal(spoken.at(-1).metadata, undefined);
+  await conversation.acceptTurn('A bag of cat food and two packets of mee hoon.');
+  assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'milk', 'Rice', 'A bag of cat food', 'two packets of mee hoon']);
+  assert.notEqual(spoken.at(-1).metadata.readbackId, original);
+  assert.deepEqual(writes, []);
+});
+
+test('a direct request with both vague and named groceries asks for clarification without losing the names', async context => {
+  const { conversation, workflow, spoken } = setup(context);
+
+  await conversation.acceptTurn('I need food and eggs.');
+  assert.equal(workflow.snapshot().groceryDraft, null);
+  assert.match(spoken.at(-1).text, /which groceries/i);
+  await conversation.acceptTurn('I want to add rice and pears.');
+  assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'rice', 'pears']);
+});
