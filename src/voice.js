@@ -1,5 +1,20 @@
 const INWORLD_CALLS_URL = 'https://api.inworld.ai/v1/realtime/calls';
 const CONNECTION_ERROR = 'Voice could not connect. Tap the robot to try again.';
+const PLAYBACK_ERROR = 'Daylight’s reply was interrupted. You can keep talking or say that again.';
+const ECHO_TAIL_MS = 1500;
+const numbers = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+
+function speechWords(text) {
+  if (typeof text !== 'string') return [];
+  return (text.toLowerCase().replace(/[’']/g, '').match(/[\p{L}\p{N}]+/gu) ?? [])
+    .map(word => /^\d+$/.test(word) ? (numbers[Number(word)] ?? word) : word);
+}
+
+function matchesPlayback(transcript, playback) {
+  const heard = speechWords(transcript);
+  if (heard.length < 2) return false;
+  return playback.words.some((_, start) => heard.every((word, index) => playback.words[start + index] === word));
+}
 
 function abortable(promise, signal) {
   return new Promise((resolve, reject) => {
@@ -40,7 +55,7 @@ function microphoneError(error) {
 }
 
 export async function startVoice({
-  greeting, onState, onCaption, onReadbackComplete, onError, signal,
+  greeting, onState, onCaption, onReadbackComplete, onPlaybackError, onError, signal,
 }) {
   if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
     throw new Error('This browser cannot start a voice conversation. Try a browser with microphone access.');
@@ -49,6 +64,8 @@ export async function startVoice({
   const lifetime = new AbortController();
   const captions = new Map();
   const finalizedUserItems = new Set();
+  const echoCandidates = new Map();
+  const speechQueue = [];
   let peer;
   let channel;
   let microphone;
@@ -57,9 +74,8 @@ export async function startVoice({
   let connectionError;
   let state;
   let disconnectTimer;
-  let speakingTimer;
-  let speakingResponse;
-  let speakingSince;
+  let activeSpeech;
+  let recentSpeech;
 
   function setState(next) {
     if (next === state) return;
@@ -71,7 +87,11 @@ export async function startVoice({
     if (lifetime.signal.aborted) return;
     lifetime.abort();
     clearTimeout(disconnectTimer);
-    clearTimeout(speakingTimer);
+    clearTimeout(activeSpeech?.timeout);
+    clearTimeout(activeSpeech?.playbackTimer);
+    activeSpeech?.resolve(false);
+    activeSpeech = null;
+    for (const utterance of speechQueue.splice(0)) utterance.resolve(false);
     microphone?.getTracks().forEach((track) => track.stop());
     channel?.close();
     peer?.close();
@@ -98,13 +118,66 @@ export async function startVoice({
 
   function send(event) {
     if (channel?.readyState !== 'open') return false;
-    channel.send(JSON.stringify(event));
-    return true;
+    try {
+      channel.send(JSON.stringify(event));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  function say(text, metadata) {
-    if (typeof text !== 'string' || !text.trim()) return false;
-    return send({ type: 'response.speak', text, ...(metadata ? { metadata } : {}) });
+  function startNextSpeech() {
+    if (activeSpeech || lifetime.signal.aborted || !speechQueue.length) return;
+    const speech = speechQueue.shift();
+    activeSpeech = speech;
+    if (!send({
+      type: 'response.speak', event_id: speech.requestId, text: speech.text,
+      ...(speech.metadata ? { metadata: speech.metadata } : {}),
+    })) {
+      finishSpeech(false);
+      return;
+    }
+
+    if (speech.greeting) setState('speaking');
+    speech.timeout = setTimeout(() => {
+      if (speech.responseId) send({ type: 'response.cancel', response_id: speech.responseId });
+      finishSpeech(false);
+    }, Math.max(15000, 5000 + speech.text.length * 120));
+  }
+
+  function say(text, metadata, greetingSpeech = false) {
+    if (lifetime.signal.aborted || typeof text !== 'string' || !text.trim()) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      speechQueue.push({
+        text, metadata, greeting: greetingSpeech, resolve, requestId: `daylight_speech_${crypto.randomUUID()}`,
+        words: speechWords(text),
+      });
+      startNextSpeech();
+    });
+  }
+
+  function finishSpeech(completed) {
+    const speech = activeSpeech;
+    if (!speech) return;
+    clearTimeout(speech.timeout);
+    clearTimeout(speech.playbackTimer);
+    activeSpeech = null;
+    if (speech.startedAt !== undefined) recentSpeech = { words: speech.words, expiresAt: performance.now() + ECHO_TAIL_MS };
+    if (speech.greeting) {
+      for (const track of microphone.getAudioTracks()) track.enabled = true;
+    }
+    if (completed && speech.metadata?.purpose === 'grocery_readback' && typeof speech.metadata.readbackId === 'string') {
+      onReadbackComplete?.(speech.metadata.readbackId);
+    }
+    if (!completed) onPlaybackError?.(PLAYBACK_ERROR);
+    speech.resolve(completed);
+    setState('listening');
+    startNextSpeech();
+  }
+
+  function currentPlayback() {
+    if (activeSpeech?.greeting || activeSpeech?.startedAt !== undefined) return activeSpeech;
+    return recentSpeech?.expiresAt > performance.now() ? recentSpeech : null;
   }
 
   function caption(event, role, final) {
@@ -116,25 +189,24 @@ export async function startVoice({
     if (text.trim()) onCaption?.({ role, text, final });
   }
 
-  function startSpeaking(responseId) {
-    if (speakingResponse === responseId) return;
-    clearTimeout(speakingTimer);
-    speakingResponse = responseId;
-    speakingSince = performance.now();
+  function markPlayback(responseId) {
+    if (!responseId || activeSpeech?.responseId !== responseId || activeSpeech.startedAt !== undefined) return;
+    activeSpeech.startedAt = performance.now();
     setState('speaking');
   }
 
-  function finishSpeaking(response) {
-    if (speakingResponse !== response.id) return;
-    const duration = response.usage?.tts?.audio_seconds ?? 0;
-    const tail = response.status === 'completed'
-      ? Math.max(350, duration * 1000 - (performance.now() - speakingSince) + 250)
-      : 0;
-    clearTimeout(speakingTimer);
-    speakingTimer = setTimeout(() => {
-      speakingResponse = undefined;
-      setState('listening');
-    }, tail);
+  function finishResponse(response) {
+    const speech = activeSpeech;
+    if (!speech?.responseId || speech.responseId !== response?.id || speech.playbackTimer) return;
+    if (response.status !== 'completed') {
+      finishSpeech(false);
+      return;
+    }
+    clearTimeout(speech.timeout);
+    const durationMs = (response.usage?.tts?.audio_seconds ?? 0) * 1000;
+    const elapsedMs = speech.startedAt === undefined ? 0 : performance.now() - speech.startedAt;
+    // `response.done` ends synthesis; the browser can still have RTP audio queued.
+    speech.playbackTimer = setTimeout(() => finishSpeech(true), Math.max(350, durationMs - elapsedMs + 350));
   }
 
   let resolveReady;
@@ -159,44 +231,57 @@ export async function startVoice({
       case 'session.updated':
         if (!ready) resolveReady();
         break;
+      case 'input_audio_buffer.speech_started': {
+        const playback = currentPlayback();
+        if (playback && event.item_id) {
+          if (echoCandidates.size >= 32) echoCandidates.delete(echoCandidates.keys().next().value);
+          echoCandidates.set(event.item_id, playback);
+        }
+        break;
+      }
       case 'conversation.item.input_audio_transcription.delta':
-        if (!finalizedUserItems.has(event.item_id)) caption(event, 'user', false);
+        if (!currentPlayback() && !echoCandidates.has(event.item_id) && !finalizedUserItems.has(event.item_id)) {
+          caption(event, 'user', false);
+        }
         break;
       case 'conversation.item.input_audio_transcription.completed': {
         const item = event.item_id ?? event.event_id;
         if (item && finalizedUserItems.has(item)) break;
         if (item) finalizedUserItems.add(item);
+        const playback = echoCandidates.get(item) ?? currentPlayback();
+        echoCandidates.delete(item);
+        // The greeting uses a muted outbound track. Later replies preserve a genuine overlapping turn.
+        if (activeSpeech?.greeting || playback?.greeting || (playback && matchesPlayback(event.transcript, playback))) break;
         caption(event, 'user', true);
         break;
       }
       case 'response.content_part.added':
-        if (['audio', 'output_audio'].includes(event.part?.type)) startSpeaking(event.response_id);
+        if (['audio', 'output_audio'].includes(event.part?.type)) markPlayback(event.response_id);
         break;
       case 'response.output_audio_transcript.delta':
-        startSpeaking(event.response_id);
-        caption(event, 'assistant', false);
+        if (event.response_id && activeSpeech?.responseId === event.response_id) {
+          markPlayback(event.response_id);
+          caption(event, 'assistant', false);
+        }
         break;
       case 'response.output_audio_transcript.done':
-        caption(event, 'assistant', true);
+        if (event.response_id && activeSpeech?.responseId === event.response_id) caption(event, 'assistant', true);
         break;
-      case 'response.done': {
-        const { response } = event;
-        if (!response) break;
-        finishSpeaking(response);
-        const { metadata } = response;
-        if (response.status === 'completed' && metadata?.purpose === 'grocery_readback' && typeof metadata.readbackId === 'string') {
-          onReadbackComplete?.(metadata.readbackId);
+      case 'response.done':
+        finishResponse(event.response);
+        break;
+      case 'response.speak.acknowledged':
+        if (activeSpeech?.requestId === event.request_event_id) {
+          if (event.accepted && event.response_id) activeSpeech.responseId = event.response_id;
+          else finishSpeech(false);
         }
+        break;
+      case 'error': {
+        const { type, code, event_id: requestId } = event.error ?? {};
+        if (!ready || type === 'authentication_error' || code === 'token_expired') fail(new Error(CONNECTION_ERROR));
+        else if (activeSpeech && activeSpeech.requestId === requestId) finishSpeech(false);
         break;
       }
-      case 'response.speak.acknowledged':
-        if (!event.accepted) fail(new Error(CONNECTION_ERROR));
-        break;
-      case 'error':
-        if (event.error?.code !== 'conversation_already_has_active_response') {
-          fail(new Error(CONNECTION_ERROR));
-        }
-        break;
     }
   }
 
@@ -209,7 +294,7 @@ export async function startVoice({
   try {
     setState('connecting');
     const capture = navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then((stream) => {
       if (lifetime.signal.aborted) stream.getTracks().forEach((track) => track.stop());
       else microphone = stream;
@@ -271,7 +356,7 @@ export async function startVoice({
           input: {
             transcription: { model: 'inworld/inworld-stt-1', prompts: ['Auntie Mei', 'Daylight'] },
             turn_detection: {
-              type: 'semantic_vad', eagerness: 'medium', create_response: false, interrupt_response: true,
+              type: 'semantic_vad', eagerness: 'medium', create_response: false, interrupt_response: false,
             },
           },
           output: { model: 'inworld-tts-2', voice: 'Clive', speed: 0.9 },
@@ -295,9 +380,11 @@ export async function startVoice({
     if (connectionError) throw connectionError;
 
     ready = true;
-    setState('listening');
-    if (greeting) say(greeting);
-    for (const track of microphone.getAudioTracks()) track.enabled = true;
+    if (greeting?.trim()) void say(greeting, undefined, true);
+    else {
+      for (const track of microphone.getAudioTracks()) track.enabled = true;
+      setState('listening');
+    }
     return { stop, say };
   } catch (error) {
     stop();

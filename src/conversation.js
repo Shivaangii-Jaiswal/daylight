@@ -14,7 +14,7 @@ const moodWords = {
   neutral: /\b(?:okay|ok|fine|neutral|same as usual)\b/i,
 };
 const groceryRequest = /\b(?:grocer(?:y|ies)|shopping list|pick up|buy|get us|get me|(?:ask|tell) (?:daniel|my son|him) to get|(?:need|would like|add|remove|replace|change|(?:could|can|would) you (?:please )?get) (?:some |a |the )?(?:\d+ |two |three )?(?:milk|eggs|bread|apples|oranges|rice|bananas|pears|tofu|vegetables|yogurt|oats|tomatoes|butter|coffee|tea)\b)/i;
-const groceryExtract = /\b(?:pick up|buy|get|bring|put down|we need|i need|add)\s+(.+)$/i;
+const groceryExtract = /\b(?:pick up|buy|get|bring|put down|(?:we|i) (?:need|want)(?! to\b)|add)\s+(.+)$/i;
 const skip = /^(?:(?:can|could) we |let's )?(?:please )?(?:skip|pass)(?: (?:this|that|it|both|all|today|questions?|the (?:feeling|plans?|check in|questions?))\b.*)?$|\b(?:no comment|next question|(?:rather not|prefer not to)(?: answer| say| talk about it| share)?$|don't want to (?:answer|say|talk about|share))\b/i;
 const plan = /\b(?:look(?:ing)? forward|plan to|hope to|hoping to|will be|nothing (?:planned|in particular)|no plans)\b/i;
 const planDetail = /\b(?:walk|walks|walking|lunch|dinner|breakfast|coffee|garden(?:ing)?|visit(?:s|ing)?|meeting|seeing|volunteering|practice|attending|taking|going|coming|watching|playing|reading|baking|painting|calling|celebrating)\b/i;
@@ -30,7 +30,7 @@ function splitClauses(text) {
 
 function conversationAside(text) {
   const normalized = words(text).replace(/^(?:(?:um+|uh+|hmm+|erm|well|oh)\b\s*)+/, '');
-  return !normalized || /^(?:yes|no|ok|okay|right|hello|hi|good morning|good afternoon|good evening)$/.test(normalized)
+  return !normalized || /^(?:yes|no|ok|okay|right|please|hello|hi|good morning|good afternoon|good evening)$/.test(normalized)
     || /^(?:thanks|thank you|let me think|give me (?:a moment|a second)|hold on|hang on|one (?:moment|second)|just a (?:moment|second))\b/.test(normalized)
     || /^(?:(?:can|could|would|will) you |please )?(?:speak (?:up|louder|slower|more slowly)|turn (?:up|down) (?:your |the )?(?:volume|sound)|repeat|say that again)\b/.test(normalized)
     || /^(?:can|could|do|did) (?:you hear me|i hear you)\b|\b(?:microphone (?:works|working|is working)|what did i say (?:yesterday|last time))\b/.test(normalized);
@@ -45,16 +45,54 @@ function includesQuote(text, quote) {
 function itemList(text) {
   return text.replace(/[.!?]+$/, '').replace(/\s+(?:please|thanks|thank you|for me|on the list)$/i, '').split(/,|\s+and\s+/i)
     .map(item => item.trim().replace(/^(?:(?:and|some|also|me|us)\s+)+/i, ''))
-    .filter(item => item && !/^(?:groceries|the groceries|groceries for (?:me|us)|my shopping|a few things)$/i.test(item));
+    .filter(Boolean);
 }
 
-function listedItems(items, current, currentUtterance) {
-  if (!Array.isArray(items) || !items.length || items.length > 20) return false;
+function genericGroceries(text) {
+  const name = words(text).replace(/^(?:(?:a few|a little|a bit of|a lot of|a|an|the|my|some|any|more|other|different|extra|additional|another|further|\d+|one|two|three|four|five|six|seven|eight|nine|ten) )+/, '')
+    .replace(/^(?:bags?|bottles?|boxes|box|bunch(?:es)?|cans?|cartons?|kilos?|pack(?:et)?s?|pieces?) of /, '');
+  return /^(?:food|stuff|things?|items?|groceries|shopping|produce|ingredients?|supplies|snacks|fruit|vegetables|meat|drinks|seafood|something|anything|everything|whatever|etc|etcetera)(?:$| (?:else|more|for|to|on|from|and|or|please)\b)/.test(name)
+    || /^(?:more|some|extra|a few|a little|a bit|additional|another|whatever else|(?:bags?|bottles?|box(?:es)?|bunch(?:es)?|cans?|cartons?|kilos?|pack(?:et)?s?|pieces?)(?: of)?)$/.test(name);
+}
+
+function concreteGroceryName(text) {
+  const name = words(text);
+  return /\p{L}/u.test(name) && !genericGroceries(text) && !conversationAside(text)
+    && !/^(?:to |for |what |where |when |why |how |which |can |could |would |will |should |do |does |did |please |i\b|i'm\b|i'd\b|i'll\b|we\b|you\b|my\b|add\b|buy\b|get\b|bring\b|remove\b|change\b|replace\b|put\b|pick up\b|need\b|want\b)/.test(name)
+    && !/\b(?:i|i'm|i'd|i'll|we|you)\b|\b(?:whatever|something|anything|etcetera)(?: else)?$/.test(name)
+    && !/^(?:today|tomorrow|yesterday|next (?:day|week)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|now|later|nothing(?: else)?)$/.test(name);
+}
+
+function vagueGroceryRequest(text) {
+  if (genericGroceries(text)) return true;
+  return [...words(text).matchAll(/\b(?:add|buy|get|bring|pick up|(?:we|i) (?:need|want)) (?=(.+))/g)]
+    .some(([, object]) => genericGroceries(object));
+}
+
+function inspectGroceryItems(items, current, currentUtterance) {
+  if (!Array.isArray(items) || !items.length || items.length > 20) return null;
   const quantities = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
   const equivalentWords = text => words(text).replace(/\b(?:10|[0-9])\b/g, number => quantities[Number(number)]);
   const sources = [...current, currentUtterance].map(equivalentWords);
-  return items.every(item => typeof item === 'string' && item.length <= 90 && /^[\p{L}\p{N}][\p{L}\p{N}\s&.()’'/-]*$/u.test(item)
-    && sources.some(source => ` ${source} `.includes(` ${equivalentWords(item)} `)));
+  const named = [];
+  let needsNames = false;
+  for (const item of items) {
+    if (typeof item !== 'string' || item.length > 90 || !/^[\p{L}\p{N}][\p{L}\p{N}\s&.()’'/-]*$/u.test(item)
+      || !sources.some(source => ` ${source} `.includes(` ${equivalentWords(item)} `))) return null;
+    if (concreteGroceryName(item)) named.push(item);
+    else needsNames = true;
+  }
+  return { named, needsNames };
+}
+
+function mergeGroceryItems(current, additions) {
+  const byName = new Map(current.map(item => [words(item), item]));
+  for (const item of additions) if (!byName.has(words(item))) byName.set(words(item), item);
+  return [...byName.values()];
+}
+
+function sameGroceryItems(first, second) {
+  return first.length === second.length && first.every((item, index) => words(item) === words(second[index]));
 }
 
 function fallbackItems(text, current) {
@@ -81,7 +119,7 @@ function fallbackItems(text, current) {
       if (remaining.length !== current.length) return remaining;
     }
     const add = clause.match(groceryExtract);
-    if (add && (current.length || groceryRequest.test(clause))) {
+    if (add && (current.length || groceryRequest.test(clause) || vagueGroceryRequest(clause))) {
       const items = itemList(add[1]);
       if (items.length) return [...current, ...items];
     }
@@ -96,7 +134,7 @@ function groceryCancellation(text) {
 function checkInEvidence(text, pending, ordinaryAnswer) {
   const result = {};
   for (const clause of splitClauses(text)) {
-    if (groceryRequest.test(clause) || conversationAside(clause)) continue;
+    if (groceryRequest.test(clause) || vagueGroceryRequest(clause) || conversationAside(clause)) continue;
     if (skip.test(words(clause))) {
       if (/\b(?:both|all)\b/i.test(clause)) return { feeling: { status: 'skipped', quote: clause }, plans: { status: 'skipped', quote: clause } };
       const question = /\b(?:feeling|mood)\b/i.test(clause) ? 'feeling' : /\b(?:plans|looking forward)\b/i.test(clause) ? 'plans' : pending;
@@ -144,6 +182,7 @@ export function createConversation({ workflow, context = {}, signal, say, onErro
   let readback = null;
   let shared = false;
   let askedForGroceries = false;
+  let pendingGroceryItems = [];
   let referredToYesterday = false;
   let classifierAvailable = true;
   let latestTurn = 0;
@@ -192,7 +231,7 @@ export function createConversation({ workflow, context = {}, signal, say, onErro
           turns,
           context: {
             previousCheckIn,
-            groceryItems: workflow.snapshot().groceryDraft?.items ?? null,
+            groceryItems: pendingGroceryItems.length ? pendingGroceryItems : workflow.snapshot().groceryDraft?.items ?? null,
             checkInShared: shared,
             pendingQuestion: pendingQuestion(),
             groceryReadbackComplete: readback?.complete ?? false,
@@ -229,6 +268,7 @@ export function createConversation({ workflow, context = {}, signal, say, onErro
     if (result?.ok && running()) {
       readback = null;
       askedForGroceries = false;
+      pendingGroceryItems = [];
       const completed = await completeIfReady();
       await speak([acknowledgment, completed?.say || nextPrompt()].filter(Boolean).join(' '));
     } else if (result?.say && result.readbackId) await speak(result.say, result.readbackId);
@@ -246,13 +286,18 @@ export function createConversation({ workflow, context = {}, signal, say, onErro
     remember('user', text);
     const current = workflow.snapshot().groceryDraft?.items ?? [];
     if (current.length && isGroceryConfirmation(text)) {
+      if (askedForGroceries) {
+        await speak('Which groceries would you like to add or change?');
+        return { ok: false };
+      }
       return finishGroceries(await invoke('confirm_grocery_list'), `I’ve sent the list to ${caregiver}.`);
     }
-    if (current.length && groceryCancellation(text)) {
+    if ((current.length || askedForGroceries) && groceryCancellation(text)) {
       return finishGroceries(await invoke('cancel_grocery_list'), 'I’ve discarded the list.');
     }
 
-    const groceryIntent = groceryRequest.test(text);
+    const vagueRequest = vagueGroceryRequest(text);
+    const groceryIntent = groceryRequest.test(text) || vagueRequest;
     const wasAskingForItems = askedForGroceries;
     const inferred = await classify();
     if (!running()) return STOPPED;
@@ -263,21 +308,35 @@ export function createConversation({ workflow, context = {}, signal, say, onErro
     if (!shared) Object.assign(answers, evidence);
 
     if (current.length || groceryIntent || groceryAction || wasAskingForItems) {
-      const localItems = fallbackItems(text, current);
+      const baseline = pendingGroceryItems.length ? pendingGroceryItems : current;
+      const localItems = fallbackItems(text, baseline);
       if (localItems?.length === 0) return finishGroceries(await invoke('cancel_grocery_list'), 'I’ve cleared the list.');
-      const candidates = [groceryAction ? args?.items : null, localItems,
-        wasAskingForItems && !current.length && !conversationAside(text) ? itemList(text.replace(/^(?:i'd like|i would like|some|please)\s+/i, '')) : null];
-      const items = candidates.find(list => listedItems(list, current, conversationAside(text) ? '' : text));
-      if (items) {
+      const aside = conversationAside(text);
+      const bareItems = wasAskingForItems && !aside && !localItems && !groceryExtract.test(text) && !text.endsWith('?')
+        ? itemList(text.replace(/^(?:i['’]d like|i would like|some|please)\s+/i, '')) : null;
+      const inspect = list => inspectGroceryItems(list, baseline, aside ? '' : text);
+      const local = inspect(localItems);
+      const proposed = inspect(groceryAction ? args?.items : null);
+      const bare = inspect(bareItems?.length ? mergeGroceryItems(baseline, bareItems) : null);
+      const needsNames = vagueRequest || local?.needsNames || bare?.needsNames
+        || (!local?.named.length && !bare?.named.length && proposed?.needsNames);
+      const usable = [proposed, local, bare].filter(candidate => candidate?.named.length);
+      const items = usable.find(candidate => !candidate.needsNames && !sameGroceryItems(candidate.named, current))?.named;
+      if (!needsNames && items) {
         const result = await invoke('stage_grocery_list', { items });
         if (result?.ok && result.say && result.readbackId) {
           askedForGroceries = false;
+          pendingGroceryItems = [];
           await speak(result.say, result.readbackId);
           return result;
         }
       }
+      if (needsNames) {
+        const named = mergeGroceryItems(baseline, usable.flatMap(candidate => candidate.named));
+        if (named.length > baseline.length && named.length <= 20) pendingGroceryItems = named;
+      }
       askedForGroceries = true;
-      if (arrival === latestTurn) await speak(current.length ? 'What would you like me to add, replace, or remove?' : 'What groceries would you like me to add?');
+      if (arrival === latestTurn) await speak(current.length ? 'Which groceries would you like to add, replace, or remove?' : 'Which groceries would you like me to add?');
       return { ok: true };
     }
 
@@ -329,6 +388,7 @@ export function createConversation({ workflow, context = {}, signal, say, onErro
     turns = [];
     answers = {};
     readback = null;
+    pendingGroceryItems = [];
     workflow.reset();
   }
 

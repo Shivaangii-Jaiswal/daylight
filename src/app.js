@@ -264,6 +264,9 @@ function showCompanion() {
         onReadbackComplete(readbackId) {
           if (attempt === current) void current.conversation.completeReadback(readbackId);
         },
+        onPlaybackError(message) {
+          if (attempt === current) setMessage($('workflow-error'), message);
+        },
         onError(error) {
           if (attempt === current) stop(error?.message || 'Voice could not connect. Tap the robot to try again.');
         },
