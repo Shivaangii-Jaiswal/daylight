@@ -248,3 +248,23 @@ test('a direct request with both vague and named groceries asks for clarificatio
   await conversation.acceptTurn('I want to add rice and pears.');
   assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'rice', 'pears']);
 });
+
+for (const useModel of [false, true]) {
+  test(`list instructions stay out of ${useModel ? 'model-proposed' : 'fallback'} grocery names`, async context => {
+    const { conversation, workflow, spoken, writes } = setup(context, input => {
+      if (!useModel) return Response.json({}, { status: 503 });
+      const latest = input.turns.at(-1).text;
+      const items = latest.includes('bread') ? ['eggs', 'bread to the list?']
+        : latest.includes('mee hoon') ? ['eggs', 'bread', 'two packets of mee hoon on my shopping list, please.'] : null;
+      return Response.json({ action: items ? { name: 'stage_grocery_list', arguments: { items } } : null });
+    });
+    await conversation.acceptTurn('Could you get eggs?');
+    await conversation.acceptTurn('Could you please add bread to the list?');
+    assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'bread']);
+    assert.match(spoken.at(-1).text, /eggs and bread\./);
+    await conversation.acceptTurn('Please put down two packets of mee hoon on my shopping list, please.');
+    assert.deepEqual(workflow.snapshot().groceryDraft.items, ['eggs', 'bread', 'two packets of mee hoon']);
+    assert.doesNotMatch(spoken.at(-1).text, /my shopping list/);
+    assert.deepEqual(writes, []);
+  });
+}

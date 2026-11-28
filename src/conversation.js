@@ -42,9 +42,16 @@ function includesQuote(text, quote) {
   return Boolean(evidence && ` ${words(text)} `.includes(` ${evidence} `));
 }
 
+function cleanGroceryName(text) {
+  return text.trim().replace(/[.!?,;:]+$/, '')
+    .replace(/[\s,]+(?:please|thanks|thank you|for me)$/i, '')
+    .replace(/\s+(?:to|on) (?:(?:my|our|the|this|that) )?(?:(?:grocery|shopping) )?list$/i, '')
+    .trim();
+}
+
 function itemList(text) {
-  return text.replace(/[.!?]+$/, '').replace(/\s+(?:please|thanks|thank you|for me|on the list)$/i, '').split(/,|\s+and\s+/i)
-    .map(item => item.trim().replace(/^(?:(?:and|some|also|me|us)\s+)+/i, ''))
+  return cleanGroceryName(text).split(/,|\s+and\s+/i)
+    .map(item => cleanGroceryName(item).replace(/^(?:(?:and|some|also|me|us)\s+)+/i, ''))
     .filter(Boolean);
 }
 
@@ -76,8 +83,10 @@ function inspectGroceryItems(items, current, currentUtterance) {
   const sources = [...current, currentUtterance].map(equivalentWords);
   const named = [];
   let needsNames = false;
-  for (const item of items) {
-    if (typeof item !== 'string' || item.length > 90 || !/^[\p{L}\p{N}][\p{L}\p{N}\s&.()’'/-]*$/u.test(item)
+  for (const value of items) {
+    if (typeof value !== 'string' || value.length > 90) return null;
+    const item = cleanGroceryName(value);
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}\s&.()’'/-]*$/u.test(item)
       || !sources.some(source => ` ${source} `.includes(` ${equivalentWords(item)} `))) return null;
     if (concreteGroceryName(item)) named.push(item);
     else needsNames = true;
@@ -99,14 +108,14 @@ function fallbackItems(text, current) {
   for (const clause of splitClauses(text)) {
     const replacement = clause.match(/\b(?:replace|change|swap)\s+(.+?)\s+(?:with|to|for)\s+(.+)$/i);
     if (current.length && replacement) {
-      const original = words(replacement[1]);
+      const original = words(cleanGroceryName(replacement[1]));
       if (current.some(item => words(item) === original)) {
         return current.flatMap(item => words(item) === original ? itemList(replacement[2]) : [item]);
       }
     }
     const instead = clause.match(/\b(.+?)\s+instead of\s+(.+)$/i);
     if (current.length && instead) {
-      const original = words(instead[2].replace(/\s+please$/i, ''));
+      const original = words(cleanGroceryName(instead[2]));
       const replacementItems = itemList(instead[1].replace(/^(?:(?:could you|please|get|use|make that|actually|no)[, ]+)+/i, ''));
       if (replacementItems.length && current.some(item => words(item) === original)) {
         return current.flatMap(item => words(item) === original ? replacementItems : [item]);
