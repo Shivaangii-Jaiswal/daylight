@@ -1,6 +1,7 @@
 import assets from 'daylight:assets';
 import { handleStore } from './store.js';
 import { createVoiceSession } from './voice-server.js';
+import { handleVoiceTurn } from './turn-server.js';
 
 const pagePaths = new Set(['/', '/family', '/family/']);
 const storePaths = new Set(['/api/caregiver', '/api/context', '/api/groceries', '/api/check-ins']);
@@ -26,6 +27,7 @@ export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname === '/api/voice/session') return createVoiceSession(request, env);
+    if (pathname === '/api/voice/turn') return handleVoiceTurn(request, env);
     if (storePaths.has(pathname)) return handleStore(request, env);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });

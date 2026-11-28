@@ -1,4 +1,5 @@
-import { createWorkflow, workflowTools } from './workflow.js';
+import { createConversation } from './conversation.js';
+import { createWorkflow } from './workflow.js';
 import { startVoice } from './voice.js';
 
 const $ = id => document.getElementById(id);
@@ -166,7 +167,6 @@ function showCompanion() {
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   $('greeting').replaceChildren(`${greeting},`, document.createElement('br'), 'Auntie Mei');
 
-  let session;
   let attempt;
   let renderedList;
   let renderedCheckIn;
@@ -220,8 +220,7 @@ function showCompanion() {
     const current = attempt;
     attempt = null;
     current?.controller.abort();
-    session?.stop();
-    session = null;
+    current?.conversation?.stop();
     setMessage(captions, '');
     renderVoice('idle');
     setMessage($('idle-error'), message);
@@ -230,17 +229,28 @@ function showCompanion() {
 
   async function begin() {
     if (attempt) return;
-    const current = { controller: new AbortController(), calls: new Set(), queue: Promise.resolve() };
+    const current = { controller: new AbortController() };
     attempt = current;
     setMessage($('idle-error'), '');
     renderVoice('connecting');
     try {
       workflow.reset();
-      await workflow.loadContext();
+      const context = await workflow.loadContext();
       if (attempt !== current) return;
+      current.conversation = createConversation({
+        workflow,
+        context,
+        signal: current.controller.signal,
+        async say(text, metadata) {
+          const channel = await current.start;
+          if (attempt === current) return channel.say(text, metadata);
+          return false;
+        },
+        onError(message) {
+          if (attempt === current) setMessage($('workflow-error'), message);
+        },
+      });
       current.start = startVoice({
-        instructions: workflow.instructions(),
-        tools: workflowTools,
         greeting: `${greeting}, Auntie Mei. How are you feeling today?`,
         signal: current.controller.signal,
         onState(state) {
@@ -249,41 +259,16 @@ function showCompanion() {
         onCaption({ role, text, final }) {
           if (attempt !== current || !text) return;
           setMessage(captions, text);
-          if (role === 'user' && final) workflow.observeUserUtterance(text);
+          if (role === 'user' && final) void current.conversation.acceptTurn(text);
         },
-        onEvent(event) {
-          if (attempt !== current) return;
-          if (event.type === 'response.done') {
-            const metadata = event.response?.metadata;
-            if (event.response?.status === 'completed' && metadata?.purpose === 'grocery_readback' && typeof metadata.readbackId === 'string') {
-              workflow.markGroceryReadbackComplete(metadata.readbackId);
-            }
-          }
-          if (event.type !== 'response.function_call_arguments.done') return;
-          if (!event.call_id || current.calls.has(event.call_id)) return;
-          current.calls.add(event.call_id);
-          current.queue = current.queue.then(async () => {
-            if (attempt !== current) return;
-            const result = await workflow.handleTool(event.name, event.arguments);
-            const channel = await current.start;
-            if (attempt !== current) return;
-            channel.sendToolResult(event.call_id, result, {
-              say: result?.say,
-              readbackId: result?.readbackId,
-            });
-          }).catch(() => {
-            if (attempt === current) {
-              setMessage($('workflow-error'), 'Daylight could not complete that step. You can try again in this conversation.');
-            }
-          });
+        onReadbackComplete(readbackId) {
+          if (attempt === current) void current.conversation.completeReadback(readbackId);
         },
         onError(error) {
           if (attempt === current) stop(error?.message || 'Voice could not connect. Tap the robot to try again.');
         },
       });
-      const connected = await current.start;
-      if (attempt === current) session = connected;
-      else connected.stop();
+      await current.start;
     } catch (error) {
       if (attempt === current) stop(error?.message || 'Voice could not connect. Tap the robot to try again.');
     }
@@ -294,15 +279,15 @@ function showCompanion() {
   addEventListener('pagehide', () => stop('', false));
   $('confirm-list').addEventListener('click', async () => {
     const current = attempt;
-    const result = await workflow.confirmGroceries();
-    if (attempt === current && result?.items) {
-      session?.requestResponse(`Briefly say the confirmed grocery list was sent to Daniel.${result.resumeCheckIn ? ' Then resume the outstanding check-in question naturally.' : ''}`);
+    const result = await current?.conversation?.confirmGroceries();
+    if (attempt === current && result?.ok && !workflow.snapshot().groceryDraft) {
+      $('end-conversation').focus();
     }
   });
-  $('cancel-groceries').addEventListener('click', () => {
-    const result = workflow.cancelGroceries();
-    if (result.ok) {
-      session?.requestResponse(`Briefly acknowledge that the grocery list was discarded.${result.resumeCheckIn ? ' Then resume the outstanding check-in question naturally.' : ''}`);
+  $('cancel-groceries').addEventListener('click', async () => {
+    const current = attempt;
+    const result = await current?.conversation?.cancelGroceries();
+    if (attempt === current && result?.ok && !workflow.snapshot().groceryDraft) {
       $('end-conversation').focus();
     }
   });

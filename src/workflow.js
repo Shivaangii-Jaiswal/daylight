@@ -54,6 +54,10 @@ function isConfirmation(words) {
   return /^(?:(?:send|share) (?:it|that|everything|the (?:list|groceries|grocery list)|this (?:list|request))(?: over)?(?: (?:to|with) (?:daniel(?: tan)?|my son|him|my caregiver))?|confirm(?: the list)?)(?: please| thank you| thanks)?$/.test(intent);
 }
 
+export function isGroceryConfirmation(text) {
+  return typeof text === 'string' && isConfirmation(normalize(text));
+}
+
 function asksToSkip(words) {
   return /\b(?:skip|pass|rather not|prefer not|don't want to|no comment|next question)\b/.test(words);
 }
@@ -95,9 +99,9 @@ function sentimentFromCorrection(text) {
   return /\b(?:okay|ok|fine|neutral|same as usual)\b/.test(words) ? 'neutral' : 'unclear';
 }
 
-async function request(path, method = 'GET', body) {
+async function request(path, method = 'GET', body, signal) {
   const response = await fetch(path, {
-    method,
+    method, signal,
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const data = await response.json().catch(() => null);
@@ -189,11 +193,13 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     return true;
   }
 
-  async function confirmGroceries({ spoken = false } = {}) {
+  async function confirmGroceries({ spoken = false, signal } = {}) {
+    if (signal?.aborted) return { ok: false, message: 'This conversation has ended.' };
     if (state.busy) return { ok: false, message: 'The previous update is still sending.' };
     const draft = state.groceryDraft;
     if (!draft) return { ok: confirmedThisSession, message: confirmedThisSession ? 'The list was already shared.' : 'There is no list to send.' };
     if (spoken && groceryReadback.completedAt === null) {
+      groceryReadback.id = crypto.randomUUID();
       return { ok: false, message: 'Read the full list before accepting spoken confirmation.', say: groceryReadback.say, readbackId: groceryReadback.id };
     }
     const lastTurn = transcript.at(-1);
@@ -204,7 +210,7 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     const id = groceryId;
     setState({ busy: true, error: null });
     try {
-      const result = await request('/api/groceries', 'POST', { id, items: draft.items });
+      const result = await request('/api/groceries', 'POST', { id, items: draft.items }, signal);
       const resumeCheckIn = !checkInCompleted;
       if (groceryId === id) {
         confirmedThisSession = true;
@@ -234,7 +240,7 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     return { ok: true, resumeCheckIn, message: 'Private list discarded. Continue any pending check-in question.' };
   }
 
-  async function completeCheckIn(args) {
+  async function completeCheckIn(args, signal) {
     if (state.busy) return { ok: false, message: 'The previous update is still sending.' };
     if (state.groceryDraft) return { ok: false, message: 'Finish grocery review before resuming the check-in.' };
     if (checkInCompleted) return { ok: true, message: 'Today’s check-in was already shared.' };
@@ -264,7 +270,7 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     const completedTurn = turnNumber;
     setState({ busy: true, error: null });
     try {
-      const checkIn = await request('/api/check-ins', 'POST', { id, summary, sentiment, wantsCall });
+      const checkIn = await request('/api/check-ins', 'POST', { id, summary, sentiment, wantsCall }, signal);
       if (checkInId === id) {
         checkInCompleted = true;
         completedAt = completedTurn;
@@ -283,7 +289,7 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     }
   }
 
-  async function correctCheckIn(summary, sentiment = sentimentFromCorrection(String(summary)), spokenEvidence = null) {
+  async function correctCheckIn(summary, sentiment = sentimentFromCorrection(String(summary)), spokenEvidence = null, signal) {
     if (!state.checkIn || state.busy) return { ok: false, message: 'A shared check-in is needed first.' };
     if (typeof summary !== 'string' || !summary.trim() || summary.length > 280 || !sentiments.includes(sentiment)) {
       return { ok: false, message: 'Enter a brief summary of up to 280 characters.' };
@@ -306,7 +312,7 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     const activeTranscript = transcript;
     setState({ busy: true, error: null });
     try {
-      const checkIn = await request('/api/check-ins', 'PATCH', { id, summary, sentiment, wantsCall });
+      const checkIn = await request('/api/check-ins', 'PATCH', { id, summary, sentiment, wantsCall }, signal);
       if (transcript === activeTranscript) {
         completedAt = correctedTurn;
         callDeclined = declined;
@@ -320,7 +326,8 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     }
   }
 
-  async function handleTool(name, input = {}) {
+  async function handleTool(name, input = {}, { signal } = {}) {
+    if (signal?.aborted) return { ok: false, message: 'This conversation has ended.' };
     let args = input;
     if (typeof input === 'string') {
       try { args = JSON.parse(input); } catch { return { ok: false, message: 'The update could not be read.' }; }
@@ -328,16 +335,16 @@ Once both check-in questions are answered or expressly skipped, call complete_ch
     if (!args || typeof args !== 'object') return { ok: false, message: 'The update could not be read.' };
     switch (name) {
       case 'stage_grocery_list': return stageGroceries(args.items);
-      case 'confirm_grocery_list': return confirmGroceries({ spoken: true });
+      case 'confirm_grocery_list': return confirmGroceries({ spoken: true, signal });
       case 'cancel_grocery_list': return cancelGroceries();
-      case 'complete_check_in': return completeCheckIn(args);
+      case 'complete_check_in': return completeCheckIn(args, signal);
       case 'correct_check_in': {
-        const newTurns = transcript.filter(turn => turn.number > completedAt);
-        const matchingTurns = turnsMatchingQuote(newTurns, args.correctionQuote);
+        const lastTurn = transcript.at(-1);
+        const matchingTurns = turnsMatchingQuote(lastTurn?.number > completedAt ? [lastTurn] : [], args.correctionQuote);
         if (!matchingTurns.length) {
           return { ok: false, message: 'Ask what the user would like to correct.' };
         }
-        return correctCheckIn(args.summary, args.sentiment, matchingTurns.map(turn => turn.text));
+        return correctCheckIn(args.summary, args.sentiment, matchingTurns.map(turn => turn.text), signal);
       }
       default: return { ok: false, message: 'This action is unavailable.' };
     }
