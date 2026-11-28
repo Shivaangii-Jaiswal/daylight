@@ -1,0 +1,13 @@
+{
+  "name": "daylight-voice-companion",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-01-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "daylight-local",
+      "database_id": "5fda176c-4e55-4b68-985a-d48313332ddd",
+      "migrations_dir": "drizzle"
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en-SG">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fcf8fc">
+  <meta name="description" content="A voice companion for everyday check-ins and grocery requests with family.">
+  <title>Daylight</title>
+  <link rel="icon" href="/assets/robot-idle.webp" type="image/webp">
+  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/robot-idle.webp" as="image">
+  <link rel="preload" href="/assets/robot-listening.webp" as="image">
+  <link rel="preload" href="/assets/robot-speaking.webp" as="image">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <button type="button" class="icon-button menu-trigger" aria-label="Open menu" aria-expanded="false" aria-controls="navigation">
+        <img src="/icons/list.svg" alt="" width="29" height="29">
+      </button>
+      <a class="wordmark" href="/" aria-label="Daylight home">Daylight</a>
+      <a class="icon-button" id="view-link" href="/family" aria-label="Open family view">
+        <img src="/icons/users.svg" alt="" width="30" height="30">
+      </a>
+      <nav id="navigation" class="navigation" aria-label="Daylight" hidden>
+        <a href="/">Companion</a>
+        <a href="/family">Family view</a>
+        <button type="button" id="sharing-information">What Daylight shares</button>
+      </nav>
+    </header>
+
+    <main id="companion" class="companion">
+      <h1 id="greeting" class="greeting">Good evening,<br>Auntie Mei</h1>
+      <div class="robot-stage" id="robot-stage">
+        <button type="button" class="robot-control" id="robot-control" aria-describedby="start-hint" aria-label="Start talking to Daylight">
+          <img src="/assets/robot-idle.webp" id="robot" alt="" width="560" height="640">
+        </button>
+      </div>
+
+      <p class="state-label" id="voice-status" aria-live="polite">
+        <span class="status-icon" aria-hidden="true"><img id="status-icon" src="/icons/microphone.svg" alt="" width="23" height="23"></span>
+        <span id="voice-state-text">Idle</span>
+      </p>
+      <p class="start-hint" id="start-hint">Tap the robot to start</p>
+      <p class="sharing-note" id="sharing-note">Daniel receives your check-ins and confirmed grocery lists.</p>
+      <p id="idle-error" class="message error" role="alert" hidden></p>
+
+      <div class="conversation" id="conversation" hidden>
+        <p id="caption" class="caption" hidden aria-live="off"></p>
+        <section class="card grocery-review" id="grocery-review" hidden aria-labelledby="grocery-review-title">
+          <h2 id="grocery-review-title" class="card-title">
+            <img src="/icons/shopping-cart-simple.svg" alt="" width="28" height="28">
+            Your grocery list
+          </h2>
+          <ul id="draft-items" class="grocery-list"></ul>
+        </section>
+        <div id="grocery-actions" class="grocery-actions" hidden>
+          <p class="confirm-hint">Say “Confirm the list”</p>
+          <button type="button" class="button primary" id="confirm-list">Confirm list</button>
+          <button type="button" id="cancel-groceries" class="text-button">Cancel grocery request</button>
+        </div>
+        <p class="message success" id="grocery-sent" role="status" hidden></p>
+        <div class="stop-bar">
+          <button type="button" class="button outline" id="end-conversation">End conversation</button>
+        </div>
+      </div>
+
+      <section class="card summary-review" id="summary-review" hidden aria-labelledby="summary-review-title">
+        <h2 class="card-title" id="summary-review-title">
+          <img src="/icons/calendar-check.svg" alt="" width="27" height="27">
+          Your check-in
+        </h2>
+        <p id="shared-summary" class="shared-summary"></p>
+        <p class="small-note">Shared with Daniel</p>
+        <button type="button" id="edit-summary" class="text-button">Correct summary</button>
+        <form id="correction-form" hidden>
+          <label for="correction">Your corrected summary</label>
+          <textarea id="correction" rows="3" maxlength="240" required></textarea>
+          <div class="form-actions">
+            <button type="button" id="cancel-correction" class="button outline">Cancel</button>
+            <button type="submit" id="save-correction" class="button primary">Save correction</button>
+          </div>
+        </form>
+      </section>
+      <p id="workflow-error" class="message error" role="alert" hidden></p>
+    </main>
+
+    <main id="family" class="family" hidden>
+      <div class="family-heading">
+        <div>
+          <h1>Auntie Mei</h1>
+          <p>Family view</p>
+        </div>
+        <span class="live-pill" id="live-status"><span aria-hidden="true"></span><b>Connecting</b></span>
+      </div>
+      <p class="message error" id="family-error" role="status" hidden></p>
+      <div id="today-check-in" class="family-section" aria-live="polite"></div>
+      <div id="family-groceries" class="family-section" aria-live="polite"></div>
+      <div id="previous-check-ins" class="family-section previous-check-ins"></div>
+    </main>
+  </div>
+
+  <dialog id="sharing-dialog" aria-labelledby="sharing-title">
+    <div class="dialog-content">
+      <h2 id="sharing-title">What Daylight shares</h2>
+      <p>Daniel, your trusted family member, receives your check-in summary when you finish and your grocery list when you confirm it.</p>
+      <p>Your live captions stay in this conversation.</p>
+      <form method="dialog">
+        <button class="button primary">Done</button>
+      </form>
+    </div>
+  </dialog>
+
+  <template id="grocery-item-template">
+    <li><span class="item-check" aria-hidden="true"><img src="/icons/check.svg" alt="" width="18" height="18"></span><span></span></li>
+  </template>
+  <template id="check-in-template">
+    <article class="card check-in">
+      <header class="check-in-heading">
+        <h2 class="card-title"><img src="/icons/calendar-check.svg" alt="" width="30" height="30"><span></span></h2>
+        <span class="sentiment"></span>
+      </header>
+      <div class="card-body">
+        <p class="family-summary"></p>
+        <p class="suggestion" hidden></p>
+      </div>
+    </article>
+  </template>
+  <template id="grocery-template">
+    <article class="card grocery-request">
+      <header>
+        <h2 class="card-title"><img src="/icons/shopping-cart-simple.svg" alt="" width="28" height="28">Grocery request</h2>
+        <time></time>
+      </header>
+      <ul class="grocery-list"></ul>
+    </article>
+  </template>
+</body>
+</html>

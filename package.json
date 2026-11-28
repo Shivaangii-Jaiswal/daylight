@@ -1,0 +1,17 @@
+{
+  "name": "daylight-voice-companion",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@fontsource-variable/dm-sans": "^5.2.0",
+    "@phosphor-icons/core": "^2.1.1",
+    "esbuild": "^0.27.0",
+    "wrangler": "^4.0.0"
+  }
+}
