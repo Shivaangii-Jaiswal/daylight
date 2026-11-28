@@ -29,7 +29,7 @@ async function fetchIceServers(authorization) {
     const response = await fetch(`${INWORLD}/v1/realtime/ice-servers`, {
       headers: { Authorization: authorization },
       signal: AbortSignal.timeout(5000),
-      redirect: 'error',
+      redirect: 'manual',
     });
     if (response.ok) {
       const { ice_servers: servers } = await response.json();
@@ -77,7 +77,8 @@ export async function createVoiceSession(request, env) {
         headers: { Authorization: authorization, 'Content-Type': 'application/json' },
         body: '{}',
         signal: AbortSignal.timeout(10000),
-        redirect: 'error',
+        // Workers reject redirect: 'error'; a manual redirect fails the response.ok check.
+        redirect: 'manual',
       }),
       fetchIceServers(authorization),
     ]);
