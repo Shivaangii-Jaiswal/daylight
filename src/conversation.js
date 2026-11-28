@@ -56,7 +56,9 @@ function itemList(text) {
 }
 
 function genericGroceries(text) {
-  const name = words(text).replace(/^(?:(?:a few|a little|a bit of|a lot of|a|an|the|my|some|any|more|other|different|extra|additional|another|further|\d+|one|two|three|four|five|six|seven|eight|nine|ten) )+/, '')
+  const normalized = words(text);
+  if (/^(?:(?:(?:some|more|all|both|one|two) )?of )?(?:(?:that|this|those|these)(?: (?:one|ones|thing|things))?|it|them|one|ones|both|either|neither|the same(?: ones?)?)(?: please)?$/.test(normalized)) return true;
+  const name = normalized.replace(/^(?:(?:a few|a little|a bit of|a lot of|a|an|the|my|some|any|more|other|different|extra|additional|another|further|\d+|one|two|three|four|five|six|seven|eight|nine|ten) )+/, '')
     .replace(/^(?:bags?|bottles?|boxes|box|bunch(?:es)?|cans?|cartons?|kilos?|pack(?:et)?s?|pieces?) of /, '');
   return /^(?:food|stuff|things?|items?|groceries|shopping|produce|ingredients?|supplies|snacks|fruit|vegetables|meat|drinks|seafood|something|anything|everything|whatever|etc|etcetera)(?:$| (?:else|more|for|to|on|from|and|or|please)\b)/.test(name)
     || /^(?:more|some|extra|a few|a little|a bit|additional|another|whatever else|(?:bags?|bottles?|box(?:es)?|bunch(?:es)?|cans?|cartons?|kilos?|pack(?:et)?s?|pieces?)(?: of)?)$/.test(name);
